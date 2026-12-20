@@ -22,13 +22,10 @@ function getTodayIsoDate() {
   return `${year}-${month}-${day}`;
 }
 
-<<<<<<< HEAD
 function normalizeList(payload) {
   return Array.isArray(payload) ? payload : payload?.results ?? [];
 }
 
-=======
->>>>>>> ab423fab9499e557594c6b440ef96b767f4bb7bd
 export default function DashboardScreen() {
   const router = useRouter();
   const user = useAuthStore((state) => state.user);
@@ -50,17 +47,12 @@ export default function DashboardScreen() {
     setError('');
 
     try {
-<<<<<<< HEAD
       const [catResult, custResult, ledgerResult] = await Promise.allSettled([
-=======
-      const [catRes, custRes, ledgerRes] = await Promise.all([
->>>>>>> ab423fab9499e557594c6b440ef96b767f4bb7bd
         apiClient.get('/categories/'),
         apiClient.get('/customers/'),
         apiClient.get('/ledger/'),
       ]);
 
-<<<<<<< HEAD
       const failedEndpoints = [];
 
       if (catResult.status === 'fulfilled') {
@@ -89,20 +81,6 @@ export default function DashboardScreen() {
           `Could not load: ${failedEndpoints.join(', ')}. Check Django server and pull down to retry.`
         );
       }
-=======
-      const normalizeList = (payload) =>
-        Array.isArray(payload) ? payload : payload?.results ?? [];
-
-      setCategories(normalizeList(catRes.data));
-      setCustomers(normalizeList(custRes.data));
-      setLedgerEntries(normalizeList(ledgerRes.data));
-    } catch (err) {
-      const msg =
-        err.response?.data?.detail ||
-        err.response?.data?.error ||
-        'Could not load dashboard totals. Pull down to retry.';
-      setError(msg);
->>>>>>> ab423fab9499e557594c6b440ef96b767f4bb7bd
     } finally {
       setLoading(false);
       setRefreshing(false);
