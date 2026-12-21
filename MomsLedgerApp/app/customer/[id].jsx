@@ -11,8 +11,8 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import Big from 'big.js';
 import apiClient from '../../src/api/client';
+import RecordEntryModal from '../../src/components/RecordEntryModal';
 import { MoneyMath } from '../../src/utils/math';
 
 function normalizeList(payload) {
@@ -38,6 +38,7 @@ export default function CustomerLedgerScreen() {
   const [entries, setEntries] = useState([]);
   const [filter, setFilter] = useState('ALL');
   const [showBalances, setShowBalances] = useState(true);
+  const [modalVisible, setModalVisible] = useState(false);
 
   const fetchCustomerLedger = useCallback(
     async (isRefresh = false) => {
@@ -78,13 +79,9 @@ export default function CustomerLedgerScreen() {
 
   const isOverLimit = useMemo(() => {
     if (!customer) return false;
-    try {
-      const bal = new Big(customer.current_balance ?? '0');
-      const limit = new Big(customer.credit_limit ?? '0');
-      return limit.gt(0) && bal.gt(limit);
-    } catch {
-      return false;
-    }
+    const bal = customer.current_balance ?? '0.00';
+    const limit = customer.credit_limit ?? '0.00';
+    return MoneyMath.compare(limit, '0') > 0 && MoneyMath.compare(bal, limit) > 0;
   }, [customer]);
 
   const entriesWithRunningBalance = useMemo(() => {
@@ -164,6 +161,7 @@ export default function CustomerLedgerScreen() {
           <TouchableOpacity
             style={styles.iconBtn}
             onPress={() => setShowBalances((prev) => !prev)}
+            accessibilityLabel="Toggle balance visibility"
           >
             <Ionicons
               name={showBalances ? 'eye-off' : 'eye'}
@@ -171,7 +169,11 @@ export default function CustomerLedgerScreen() {
               color="#1A237E"
             />
           </TouchableOpacity>
-          <TouchableOpacity style={styles.iconBtn} onPress={handleShareStatement}>
+          <TouchableOpacity
+            style={styles.iconBtn}
+            onPress={handleShareStatement}
+            accessibilityLabel="Share customer statement"
+          >
             <Ionicons name="share-social-outline" size={22} color="#1A237E" />
           </TouchableOpacity>
         </View>
@@ -273,6 +275,10 @@ export default function CustomerLedgerScreen() {
                   <Text style={styles.entryDate}>{entry.date || '—'}</Text>
                 </View>
 
+                {entry.cereal_type ? (
+                  <Text style={styles.entryItem}>Item: {entry.cereal_type}</Text>
+                ) : null}
+
                 {entry.notes ? (
                   <Text style={styles.entryNotes}>{entry.notes}</Text>
                 ) : null}
@@ -291,6 +297,22 @@ export default function CustomerLedgerScreen() {
           })
         )}
       </ScrollView>
+
+      {/* Floating Action Button */}
+      <TouchableOpacity
+        style={styles.fab}
+        onPress={() => setModalVisible(true)}
+        accessibilityLabel="Record ledger entry"
+      >
+        <Ionicons name="add" size={28} color="#fff" />
+      </TouchableOpacity>
+
+      <RecordEntryModal
+        visible={modalVisible}
+        customer={customer}
+        onClose={() => setModalVisible(false)}
+        onSuccess={() => fetchCustomerLedger(true)}
+      />
     </View>
   );
 }
@@ -313,7 +335,7 @@ const styles = StyleSheet.create({
   headerSub: { fontSize: 12, color: '#78909C' },
   headerActions: { flexDirection: 'row', gap: 4 },
   iconBtn: { padding: 8 },
-  content: { padding: 18, paddingBottom: 36 },
+  content: { padding: 18, paddingBottom: 104 },
   errorBanner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -385,7 +407,13 @@ const styles = StyleSheet.create({
   badge: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 8 },
   badgeText: { fontSize: 12, fontWeight: '700' },
   entryDate: { fontSize: 12, color: '#78909C' },
-  entryNotes: { fontSize: 13, color: '#455A64', marginTop: 8 },
+  entryItem: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#37474F',
+    marginTop: 8,
+  },
+  entryNotes: { fontSize: 13, color: '#455A64', marginTop: 4 },
   entryBottom: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -403,4 +431,16 @@ const styles = StyleSheet.create({
     borderColor: '#ECEFF1',
   },
   emptyText: { color: '#78909C', fontSize: 14 },
+  fab: {
+    position: 'absolute',
+    right: 20,
+    bottom: 24,
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    backgroundColor: '#1A237E',
+    justifyContent: 'center',
+    alignItems: 'center',
+    elevation: 5,
+  },
 });
