@@ -7,11 +7,11 @@ class CerealItemSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 class CategorySerializer(serializers.ModelSerializer):
-    cereal_types = CerealItemSerializer(many=True, read_only=True)
-    
+    owner = serializers.PrimaryKeyRelatedField(read_only=True)
+
     class Meta:
         model = BusinessCategory
-        fields = '__all__'
+        fields = ["id", "owner", "name", "icon", "category_type"]
 
 class CustomerSerializer(serializers.ModelSerializer):
     class Meta:
