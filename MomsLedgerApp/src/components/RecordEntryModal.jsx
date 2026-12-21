@@ -113,7 +113,8 @@ export default function RecordEntryModal({
     };
 
     if (entryType === 'DEBT' && cerealType.trim()) {
-      payload.cereal_type = cerealType.trim();
+        const itemPrefix = `Item: ${cerealType.trim()}`;
+        payload.notes = payload.notes ? `${itemPrefix} — ${payload.notes}` : itemPrefix;
     }
 
     try {

@@ -149,7 +149,8 @@ export default function QuickRecordModal({
         notes: notes.trim(),
       };
       if (entryType === 'DEBT' && itemName.trim()) {
-        payload.cereal_type = itemName.trim();
+        const itemPrefix = `Item: ${itemName.trim()}`;
+        payload.notes = payload.notes ? `${itemPrefix} — ${payload.notes}` : itemPrefix;
       }
       await apiClient.post('/ledger/', payload);
       await onSuccess?.();
