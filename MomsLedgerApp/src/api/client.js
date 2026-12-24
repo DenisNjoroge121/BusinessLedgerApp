@@ -1,6 +1,5 @@
 import axios from 'axios';
 import * as SecureStore from 'expo-secure-store';
-import { useAuthStore } from '../store/authStore';
 
 const BASE_URL = (
   process.env.EXPO_PUBLIC_API_URL || 'http://192.168.100.6:8000/api'
@@ -10,6 +9,12 @@ const apiClient = axios.create({
   baseURL: BASE_URL,
   timeout: 10000,
 });
+
+let onUnauthorizedHandler = null;
+
+export function setOnUnauthorized(handler) {
+  onUnauthorizedHandler = handler;
+}
 
 // Request Interceptor: Attach JWT Bearer Token
 apiClient.interceptors.request.use(
@@ -37,7 +42,8 @@ apiClient.interceptors.response.use(
     });
 
     if (error.response?.status === 401) {
-      await useAuthStore.getState().logout();
+      await SecureStore.deleteItemAsync('user_token').catch(() => {});
+      onUnauthorizedHandler?.();
     }
 
     return Promise.reject(error);

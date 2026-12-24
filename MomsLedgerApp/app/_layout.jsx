@@ -13,6 +13,7 @@ export default function RootLayout() {
 
   useEffect(() => {
     if (!hasHydrated) return;
+    setOnUnauthorized(() => useAuthStore.getState().logout());
 
     const inAuthGroup = segments[0] === '(auth)';
     const target = !isAuthenticated && !inAuthGroup
