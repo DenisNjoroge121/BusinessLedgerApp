@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Modal,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -11,124 +12,155 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as SecureStore from 'expo-secure-store';
 import Big from 'big.js';
 import apiClient from '../../src/api/client';
+import QuickRecordModal from '../../src/components/QuickRecordModal';
 import { MoneyMath } from '../../src/utils/math';
+
+const PREFS_STORAGE_KEY = 'ledger_settings_v1';
+
+function normalizeList(payload) {
+  return Array.isArray(payload) ? payload : payload?.results ?? [];
+}
+
+function formatDrfError(data) {
+  if (!data) return 'Could not save customer.';
+  if (typeof data === 'string') return data;
+  if (data.detail) return data.detail;
+  if (typeof data === 'object') {
+    return Object.entries(data)
+      .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`)
+      .join('\n');
+  }
+  return 'Could not save customer.';
+}
 
 export default function CategoryDetailScreen() {
   const { id } = useLocalSearchParams();
   const router = useRouter();
+  const numericId = Number(id);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [category, setCategory] = useState(null);
   const [customers, setCustomers] = useState([]);
-  const [ledgerEntries, setLedgerEntries] = useState([]);
-  const [showBalances, setShowBalances] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [itemFilter, setItemFilter] = useState('ALL');
+  const [showBalances, setShowBalances] = useState(true);
+  const [prefs, setPrefs] = useState({
+    warnOnCreditLimit: true,
+    showItemFieldInModal: true,
+  });
 
-  const fetchCategoryData = useCallback(
+  const [quickRecordVisible, setQuickRecordVisible] = useState(false);
+  const [quickRecordCustomer, setQuickRecordCustomer] = useState(null);
+
+  const [addVisible, setAddVisible] = useState(false);
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [creditLimit, setCreditLimit] = useState('0.00');
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
+
+  useEffect(() => {
+    SecureStore.getItemAsync(PREFS_STORAGE_KEY)
+      .then((raw) => {
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        setShowBalances(!parsed.hideBalancesOnOpen);
+        setPrefs({
+          warnOnCreditLimit: parsed.warnOnCreditLimit ?? true,
+          showItemFieldInModal: parsed.showItemFieldInModal ?? true,
+        });
+      })
+      .catch(() => {});
+  }, []);
+
+  const fetchData = useCallback(
     async (isRefresh = false) => {
       if (!id) return;
-
-      if (isRefresh) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
-      }
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
       setError('');
 
       try {
-        const [catRes, custRes, ledgerRes] = await Promise.all([
+        const [catRes, custRes] = await Promise.all([
           apiClient.get(`/categories/${id}/`),
-          apiClient.get(`/customers/?category=${id}`),
-          apiClient.get('/ledger/'),
+          apiClient.get('/customers/'),
         ]);
-
-        const normalizeList = (payload) =>
-          Array.isArray(payload) ? payload : payload?.results ?? [];
-
-        const catCustomers = normalizeList(custRes.data);
-        const customerIds = new Set(catCustomers.map((c) => c.id));
-        const catEntries = normalizeList(ledgerRes.data).filter((entry) =>
-          customerIds.has(entry.customer)
-        );
-
         setCategory(catRes.data);
-        setCustomers(catCustomers);
-        setLedgerEntries(catEntries);
+        const allCustomers = normalizeList(custRes.data);
+        const scoped = allCustomers.filter(
+          (c) => Number(c.category) === numericId || String(c.category) === String(id)
+        );
+        setCustomers(scoped);
       } catch (err) {
-        const msg =
-          err.response?.data?.detail ||
-          err.response?.data?.error ||
-          'Could not load category customers. Pull down to retry.';
-        setError(msg);
+        setError(
+          err.response?.data?.detail || 'Could not load category customers.'
+        );
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [id]
+    [id, numericId]
   );
 
   useEffect(() => {
-    fetchCategoryData(false);
-  }, [fetchCategoryData]);
+    fetchData(false);
+  }, [fetchData]);
 
-  const metrics = useMemo(() => {
-    let pending = '0.00';
-    for (const customer of customers) {
-      pending = MoneyMath.add(pending, customer.current_balance ?? '0.00');
+  const totalPending = useMemo(() => {
+    let sum = '0.00';
+    for (const c of customers) {
+      sum = MoneyMath.add(sum, c.current_balance ?? '0.00');
     }
+    return sum;
+  }, [customers]);
 
-    let collected = '0.00';
-    let discounts = '0.00';
-    for (const entry of ledgerEntries) {
-      if (entry.entry_type === 'PAYMENT') {
-        collected = MoneyMath.add(collected, entry.amount ?? '0.00');
-      } else if (entry.entry_type === 'DISCOUNT') {
-        discounts = MoneyMath.add(discounts, entry.amount ?? '0.00');
-      }
+  const isOverLimit = (c) =>
+    MoneyMath.compare(c.credit_limit ?? '0', '0') > 0 &&
+    MoneyMath.compare(c.current_balance ?? '0', c.credit_limit ?? '0') > 0;
+
+  const maskMoney = (amt) =>
+    showBalances ? MoneyMath.format(amt ?? '0.00') : '••••••';
+
+  const handleCreateCustomer = async () => {
+    if (!name.trim()) {
+      setFormError('Customer name is required.');
+      return;
     }
-
-    return { pending, collected, discounts };
-  }, [customers, ledgerEntries]);
-
-  const filteredCustomers = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const debtCustomerIds = new Set(
-      ledgerEntries
-        .filter((entry) => {
-          if (entry.entry_type !== 'DEBT') return false;
-          if (itemFilter === 'CEREAL') return Boolean(entry.cereal_type);
-          if (itemFilter === 'ONION') return !entry.cereal_type;
-          return true;
-        })
-        .map((entry) => entry.customer)
-    );
-
-    return customers.filter((customer) => {
-      const matchesSearch =
-        !q ||
-        customer.name?.toLowerCase().includes(q) ||
-        customer.phone?.toLowerCase().includes(q);
-      const matchesFilter = itemFilter === 'ALL' || debtCustomerIds.has(customer.id);
-      return matchesSearch && matchesFilter;
-    });
-  }, [customers, ledgerEntries, searchQuery, itemFilter]);
-
-  const maskMoney = (amount) =>
-    showBalances ? MoneyMath.format(amount ?? '0.00') : '••••••';
-
-  const isOverLimit = (customer) => {
+    let limitStr = '0.00';
     try {
-      const bal = new Big(customer.current_balance ?? '0');
-      const limit = new Big(customer.credit_limit ?? '0');
-      return limit.gt(0) && bal.gt(limit);
+      const b = new Big((creditLimit || '0').trim());
+      if (b.lt(0)) {
+        setFormError('Credit limit cannot be negative.');
+        return;
+      }
+      limitStr = b.toFixed(2);
     } catch {
-      return false;
+      setFormError('Enter a valid credit limit.');
+      return;
+    }
+
+    setSaving(true);
+    setFormError('');
+    try {
+      await apiClient.post('/customers/', {
+        name: name.trim(),
+        phone: phone.trim(),
+        category: numericId || id,
+        credit_limit: limitStr,
+      });
+      setName('');
+      setPhone('');
+      setCreditLimit('0.00');
+      setAddVisible(false);
+      await fetchData(true);
+    } catch (err) {
+      setFormError(formatDrfError(err.response?.data));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -140,14 +172,10 @@ export default function CategoryDetailScreen() {
     );
   }
 
-  const showItemTabs =
-    category?.category_type === 'CEREAL' || category?.category_type === 'ONION';
-
   return (
     <View style={styles.container}>
-      {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
+        <TouchableOpacity onPress={() => router.back()} style={styles.iconBtn}>
           <Ionicons name="arrow-back" size={24} color="#1A237E" />
         </TouchableOpacity>
         <View style={styles.headerCenter}>
@@ -155,14 +183,13 @@ export default function CategoryDetailScreen() {
             {category?.icon ? `${category.icon} ` : ''}
             {category?.name || 'Category'}
           </Text>
-          <Text style={styles.headerSubtitle}>
-            {category?.category_type || 'CUSTOM'}
+          <Text style={styles.headerSub}>
+            {customers.length} customers · {maskMoney(totalPending)}
           </Text>
         </View>
         <TouchableOpacity
-          style={styles.privacyBtn}
-          onPress={() => setShowBalances((prev) => !prev)}
-          accessibilityLabel="Toggle balance visibility"
+          style={styles.iconBtn}
+          onPress={() => setShowBalances((p) => !p)}
         >
           <Ionicons
             name={showBalances ? 'eye-off' : 'eye'}
@@ -174,273 +201,265 @@ export default function CategoryDetailScreen() {
 
       <ScrollView
         contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={() => fetchCategoryData(true)}
+            onRefresh={() => fetchData(true)}
             colors={['#1A237E']}
           />
         }
       >
         {error ? (
           <View style={styles.errorBanner}>
-            <Ionicons name="warning-outline" size={20} color="#B71C1C" />
             <Text style={styles.errorText}>{error}</Text>
           </View>
         ) : null}
 
-        {/* Summary Card */}
-        <View style={styles.summaryCard}>
-          <Text style={styles.summaryLabel}>Pending Balance</Text>
-          <Text style={styles.summaryValue}>{maskMoney(metrics.pending)}</Text>
+        <View style={styles.actionsRow}>
+          <TouchableOpacity
+            style={styles.primaryAction}
+            onPress={() => {
+              setQuickRecordCustomer(null);
+              setQuickRecordVisible(true);
+            }}
+          >
+            <Ionicons name="add-circle-outline" size={18} color="#fff" />
+            <Text style={styles.primaryActionText}>Quick Record</Text>
+          </TouchableOpacity>
 
-          <View style={styles.subMetricsRow}>
-            <View style={styles.subMetric}>
-              <Text style={styles.subMetricLabel}>Collected</Text>
-              <Text style={styles.subMetricValue}>
-                {maskMoney(metrics.collected)}
-              </Text>
-            </View>
-            <View style={styles.subMetricDivider} />
-            <View style={styles.subMetric}>
-              <Text style={styles.subMetricLabel}>Discounts</Text>
-              <Text style={styles.subMetricValue}>
-                {maskMoney(metrics.discounts)}
-              </Text>
-            </View>
-          </View>
+          <TouchableOpacity
+            style={styles.secondaryAction}
+            onPress={() => {
+              setFormError('');
+              setAddVisible(true);
+            }}
+          >
+            <Ionicons name="person-add-outline" size={18} color="#1A237E" />
+            <Text style={styles.secondaryActionText}>Add Customer</Text>
+          </TouchableOpacity>
         </View>
 
-        {/* Search & Filter */}
-        <View style={styles.searchBox}>
-          <Ionicons name="search-outline" size={18} color="#607D8B" />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search customer name or phone..."
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-          />
-        </View>
-
-        {showItemTabs ? (
-          <View style={styles.filterRow}>
-            {['ALL', 'ONION', 'CEREAL'].map((tab) => {
-              const active = itemFilter === tab;
-              return (
-                <TouchableOpacity
-                  key={tab}
-                  style={[styles.filterPill, active && styles.filterPillActive]}
-                  onPress={() => setItemFilter(tab)}
-                >
-                  <Text
-                    style={[
-                      styles.filterPillText,
-                      active && styles.filterPillTextActive,
-                    ]}
-                  >
-                    {tab === 'ALL' ? 'All' : tab === 'ONION' ? 'Onions' : 'Cereals'}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        ) : null}
-
-        {/* Customer List */}
-        <View style={styles.listSection}>
-          <View style={styles.listHeader}>
-            <Text style={styles.listTitle}>Customers</Text>
-            <Text style={styles.customerCount}>
-              {filteredCustomers.length} shown
+        {customers.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <Text style={styles.emptyText}>
+              No customers in this category yet.
             </Text>
           </View>
-
-          {filteredCustomers.length === 0 ? (
-            <View style={styles.emptyState}>
-              <Text style={styles.emptyText}>
-                No matching customers in this category.
-              </Text>
-            </View>
-          ) : (
-            filteredCustomers.map((customer) => {
-              const overLimit = isOverLimit(customer);
-              return (
+        ) : (
+          customers.map((customer) => {
+            const over = isOverLimit(customer);
+            return (
+              <View key={customer.id} style={[styles.card, over && styles.cardWarn]}>
                 <TouchableOpacity
-                  key={customer.id}
-                  style={[
-                    styles.customerCard,
-                    overLimit && styles.customerCardWarning,
-                  ]}
+                  style={styles.cardMain}
                   onPress={() => router.push(`/customer/${customer.id}`)}
                 >
-                  <View style={styles.custInfo}>
-                    <View style={styles.custNameRow}>
-                      <Text style={styles.custName}>{customer.name}</Text>
-                      {overLimit ? (
-                        <Ionicons
-                          name="alert-circle"
-                          size={16}
-                          color="#C62828"
-                        />
-                      ) : null}
-                    </View>
-                    <Text style={styles.custPhone}>
-                      {customer.phone || 'No phone'}
-                    </Text>
+                  <View style={styles.nameRow}>
+                    <Text style={styles.name}>{customer.name}</Text>
+                    {over ? (
+                      <Ionicons name="alert-circle" size={16} color="#C62828" />
+                    ) : null}
                   </View>
-                  <View style={styles.custBalanceContainer}>
-                    <Text
-                      style={[
-                        styles.custBalance,
-                        overLimit && styles.custBalanceWarning,
-                      ]}
-                    >
-                      {maskMoney(customer.current_balance)}
-                    </Text>
-                    <Ionicons
-                      name="chevron-forward"
-                      size={18}
-                      color="#9E9E9E"
-                    />
-                  </View>
+                  <Text style={styles.phone}>
+                    {customer.phone || 'No phone'}
+                  </Text>
                 </TouchableOpacity>
-              );
-            })
-          )}
-        </View>
+
+                <Text style={[styles.balance, over && styles.balanceWarn]}>
+                  {maskMoney(customer.current_balance)}
+                </Text>
+
+                <TouchableOpacity
+                  style={styles.quickBtn}
+                  onPress={() => {
+                    setQuickRecordCustomer(customer);
+                    setQuickRecordVisible(true);
+                  }}
+                >
+                  <Ionicons name="add" size={20} color="#1A237E" />
+                </TouchableOpacity>
+              </View>
+            );
+          })
+        )}
       </ScrollView>
+
+      <QuickRecordModal
+        visible={quickRecordVisible}
+        customers={customers}
+        categories={category ? [category] : []}
+        initialCustomer={quickRecordCustomer}
+        defaultCategoryId={numericId || id}
+        warnOnCreditLimit={prefs.warnOnCreditLimit}
+        showItemField={prefs.showItemFieldInModal}
+        onClose={() => setQuickRecordVisible(false)}
+        onSuccess={() => fetchData(true)}
+      />
+
+      <Modal visible={addVisible} transparent animationType="slide">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>New Customer</Text>
+              <TouchableOpacity onPress={() => setAddVisible(false)}>
+                <Ionicons name="close" size={24} color="#455A64" />
+              </TouchableOpacity>
+            </View>
+            {formError ? (
+              <View style={styles.errorBanner}>
+                <Text style={styles.errorText}>{formError}</Text>
+              </View>
+            ) : null}
+            <TextInput
+              style={styles.input}
+              placeholder="Customer name"
+              value={name}
+              onChangeText={setName}
+            />
+            <TextInput
+              style={styles.input}
+              placeholder="Phone (optional)"
+              keyboardType="phone-pad"
+              value={phone}
+              onChangeText={setPhone}
+            />
+            <TextInput
+              style={styles.input}
+              placeholder="Credit limit (KES)"
+              keyboardType="decimal-pad"
+              value={creditLimit}
+              onChangeText={setCreditLimit}
+            />
+            <TouchableOpacity
+              style={[styles.saveBtn, saving && { opacity: 0.65 }]}
+              onPress={handleCreateCustomer}
+              disabled={saving}
+            >
+              {saving ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={styles.saveText}>Create Customer</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F8F9FA' },
-  content: { paddingBottom: 36 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
+    paddingHorizontal: 14,
     paddingTop: 48,
-    paddingBottom: 16,
+    paddingBottom: 14,
     backgroundColor: '#fff',
     elevation: 2,
   },
-  backBtn: { padding: 6 },
-  headerCenter: { flex: 1, alignItems: 'center', paddingHorizontal: 8 },
-  headerTitle: { fontSize: 19, fontWeight: 'bold', color: '#1A237E' },
-  headerSubtitle: { fontSize: 11, color: '#78909C', marginTop: 2 },
-  privacyBtn: {
-    backgroundColor: '#F1F3F5',
-    padding: 8,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#E0E0E0',
-  },
-  errorBanner: {
+  iconBtn: { padding: 6 },
+  headerCenter: { flex: 1, paddingHorizontal: 10 },
+  headerTitle: { fontSize: 18, fontWeight: 'bold', color: '#1A237E' },
+  headerSub: { fontSize: 12, color: '#607D8B' },
+  content: { padding: 18, paddingBottom: 36 },
+  actionsRow: { flexDirection: 'row', gap: 10, marginBottom: 16 },
+  primaryAction: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    backgroundColor: '#FFEBEE',
-    borderColor: '#EF9A9A',
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 12,
-    marginHorizontal: 20,
-    marginTop: 16,
-  },
-  errorText: { flex: 1, color: '#B71C1C', fontSize: 13 },
-  summaryCard: {
+    justifyContent: 'center',
+    gap: 6,
     backgroundColor: '#1A237E',
-    margin: 20,
-    padding: 22,
-    borderRadius: 20,
-    alignItems: 'center',
-    elevation: 4,
+    paddingVertical: 12,
+    borderRadius: 12,
   },
-  summaryLabel: { color: '#C5CAE9', fontSize: 13, marginBottom: 6 },
-  summaryValue: { color: '#fff', fontSize: 28, fontWeight: 'bold' },
-  subMetricsRow: {
+  primaryActionText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  secondaryAction: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    width: '100%',
-    marginTop: 18,
-    paddingTop: 14,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.18)',
-  },
-  subMetric: { flex: 1, alignItems: 'center' },
-  subMetricDivider: {
-    width: 1,
-    height: 28,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-  },
-  subMetricLabel: { color: '#C5CAE9', fontSize: 11 },
-  subMetricValue: { color: '#fff', fontSize: 14, fontWeight: '700', marginTop: 2 },
-  searchBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+    justifyContent: 'center',
+    gap: 6,
     backgroundColor: '#fff',
-    marginHorizontal: 20,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 12,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#E0E0E0',
-    marginBottom: 12,
+    borderColor: '#C5CAE9',
   },
-  searchInput: { flex: 1, fontSize: 15, color: '#263238' },
-  filterRow: {
+  secondaryActionText: { color: '#1A237E', fontWeight: '700', fontSize: 14 },
+  card: {
     flexDirection: 'row',
-    gap: 8,
-    marginHorizontal: 20,
-    marginBottom: 16,
-  },
-  filterPill: {
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 20,
-    backgroundColor: '#ECEFF1',
-  },
-  filterPillActive: { backgroundColor: '#1A237E' },
-  filterPillText: { fontSize: 13, fontWeight: '600', color: '#455A64' },
-  filterPillTextActive: { color: '#fff' },
-  listSection: { paddingHorizontal: 20 },
-  listHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 12,
-  },
-  listTitle: { fontSize: 18, fontWeight: 'bold', color: '#263238' },
-  customerCount: { fontSize: 13, color: '#607D8B' },
-  customerCard: {
     backgroundColor: '#fff',
-    padding: 15,
-    borderRadius: 15,
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 12,
-    elevation: 1,
+    padding: 14,
+    borderRadius: 14,
+    marginBottom: 10,
     borderWidth: 1,
     borderColor: '#ECEFF1',
   },
-  customerCardWarning: { borderColor: '#EF9A9A' },
-  custInfo: { flex: 1 },
-  custNameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  custName: { fontSize: 16, fontWeight: '600', color: '#263238' },
-  custPhone: { fontSize: 13, color: '#78909C', marginTop: 2 },
-  custBalanceContainer: { flexDirection: 'row', alignItems: 'center' },
-  custBalance: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#1A237E',
-    marginRight: 8,
+  cardWarn: { borderColor: '#EF9A9A' },
+  cardMain: { flex: 1 },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  name: { fontSize: 16, fontWeight: '600', color: '#263238' },
+  phone: { fontSize: 12, color: '#78909C', marginTop: 2 },
+  balance: { fontSize: 15, fontWeight: '700', color: '#1A237E', marginRight: 8 },
+  balanceWarn: { color: '#C62828' },
+  quickBtn: {
+    padding: 8,
+    borderRadius: 10,
+    backgroundColor: '#E8EAF6',
   },
-  custBalanceWarning: { color: '#C62828' },
-  emptyState: { alignItems: 'center', marginTop: 32 },
-  emptyText: { color: '#78909C', fontSize: 15 },
+  emptyCard: {
+    backgroundColor: '#fff',
+    padding: 24,
+    borderRadius: 14,
+    alignItems: 'center',
+  },
+  emptyText: { color: '#78909C', fontSize: 14 },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: '#fff',
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    padding: 20,
+    paddingBottom: 30,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  modalTitle: { fontSize: 20, fontWeight: 'bold', color: '#1A237E' },
+  input: {
+    borderWidth: 1,
+    borderColor: '#CFD8DC',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 15,
+    marginBottom: 12,
+    backgroundColor: '#FAFAFA',
+  },
+  saveBtn: {
+    backgroundColor: '#1A237E',
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  saveText: { color: '#fff', fontSize: 16, fontWeight: '700' },
+  errorBanner: {
+    backgroundColor: '#FFEBEE',
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 12,
+  },
+  errorText: { color: '#B71C1C', fontSize: 13 },
 });

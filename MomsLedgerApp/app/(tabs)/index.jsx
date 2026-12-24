@@ -437,6 +437,7 @@ export default function DashboardScreen() {
       <QuickRecordModal
         visible={quickRecordVisible}
         customers={customers}
+        categories={categories}
         initialType={quickRecordType}
         warnOnCreditLimit={prefs.warnOnCreditLimit}
         showItemField={prefs.showItemFieldInModal}

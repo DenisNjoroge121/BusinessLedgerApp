@@ -11,9 +11,12 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as SecureStore from 'expo-secure-store';
 import apiClient from '../../src/api/client';
-import RecordEntryModal from '../../src/components/RecordEntryModal';
+import QuickRecordModal from '../../src/components/QuickRecordModal';
 import { MoneyMath } from '../../src/utils/math';
+
+const PREFS_STORAGE_KEY = 'ledger_settings_v1';
 
 function normalizeList(payload) {
   return Array.isArray(payload) ? payload : payload?.results ?? [];
@@ -38,17 +41,35 @@ export default function CustomerLedgerScreen() {
   const [entries, setEntries] = useState([]);
   const [filter, setFilter] = useState('ALL');
   const [showBalances, setShowBalances] = useState(true);
+  const [includePhone, setIncludePhone] = useState(true);
+  const [prefs, setPrefs] = useState({
+    warnOnCreditLimit: true,
+    showItemFieldInModal: true,
+  });
   const [modalVisible, setModalVisible] = useState(false);
+  const [modalType, setModalType] = useState('DEBT');
+
+  useEffect(() => {
+    SecureStore.getItemAsync(PREFS_STORAGE_KEY)
+      .then((raw) => {
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        setShowBalances(!parsed.hideBalancesOnOpen);
+        setIncludePhone(parsed.includePhoneInStatement ?? true);
+        setPrefs({
+          warnOnCreditLimit: parsed.warnOnCreditLimit ?? true,
+          showItemFieldInModal: parsed.showItemFieldInModal ?? true,
+        });
+      })
+      .catch(() => {});
+  }, []);
 
   const fetchCustomerLedger = useCallback(
     async (isRefresh = false) => {
       if (!id) return;
 
-      if (isRefresh) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
-      }
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
       setError('');
 
       try {
@@ -60,11 +81,10 @@ export default function CustomerLedgerScreen() {
         setCustomer(customerRes.data);
         setEntries(normalizeList(ledgerRes.data));
       } catch (err) {
-        const msg =
+        setError(
           err.response?.data?.detail ||
-          err.response?.data?.error ||
-          'Could not load customer ledger. Pull down to retry.';
-        setError(msg);
+            'Could not load customer ledger. Pull down to retry.'
+        );
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -124,7 +144,7 @@ export default function CustomerLedgerScreen() {
     const formattedBalance = MoneyMath.format(customer.current_balance ?? '0.00');
     const message = [
       `Statement — ${customer.name}`,
-      customer.phone ? `Phone: ${customer.phone}` : null,
+      includePhone && customer.phone ? `Phone: ${customer.phone}` : null,
       `Current Balance: ${formattedBalance}`,
       `Entries recorded: ${entries.length}`,
     ]
@@ -144,7 +164,6 @@ export default function CustomerLedgerScreen() {
 
   return (
     <View style={styles.container}>
-      {/* Header */}
       <View style={styles.header}>
         <TouchableOpacity onPress={() => router.back()} style={styles.iconBtn}>
           <Ionicons name="arrow-back" size={24} color="#1A237E" />
@@ -161,7 +180,6 @@ export default function CustomerLedgerScreen() {
           <TouchableOpacity
             style={styles.iconBtn}
             onPress={() => setShowBalances((prev) => !prev)}
-            accessibilityLabel="Toggle balance visibility"
           >
             <Ionicons
               name={showBalances ? 'eye-off' : 'eye'}
@@ -169,11 +187,7 @@ export default function CustomerLedgerScreen() {
               color="#1A237E"
             />
           </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.iconBtn}
-            onPress={handleShareStatement}
-            accessibilityLabel="Share customer statement"
-          >
+          <TouchableOpacity style={styles.iconBtn} onPress={handleShareStatement}>
             <Ionicons name="share-social-outline" size={22} color="#1A237E" />
           </TouchableOpacity>
         </View>
@@ -196,12 +210,8 @@ export default function CustomerLedgerScreen() {
           </View>
         ) : null}
 
-        {/* Balance Card */}
         <View
-          style={[
-            styles.balanceCard,
-            isOverLimit && styles.balanceCardWarning,
-          ]}
+          style={[styles.balanceCard, isOverLimit && styles.balanceCardWarning]}
         >
           <Text style={styles.balanceLabel}>Current Balance</Text>
           <Text style={styles.balanceValue}>
@@ -218,7 +228,27 @@ export default function CustomerLedgerScreen() {
           ) : null}
         </View>
 
-        {/* Filter Pills */}
+        <View style={styles.quickButtonsRow}>
+          <TouchableOpacity
+            style={[styles.quickBtn, { backgroundColor: '#C62828' }]}
+            onPress={() => {
+              setModalType('DEBT');
+              setModalVisible(true);
+            }}
+          >
+            <Text style={styles.quickBtnText}>+ Debt</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.quickBtn, { backgroundColor: '#1B5E20' }]}
+            onPress={() => {
+              setModalType('PAYMENT');
+              setModalVisible(true);
+            }}
+          >
+            <Text style={styles.quickBtnText}>- Payment</Text>
+          </TouchableOpacity>
+        </View>
+
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -245,7 +275,6 @@ export default function CustomerLedgerScreen() {
           })}
         </ScrollView>
 
-        {/* Entries */}
         <Text style={styles.sectionTitle}>
           Transactions ({visibleEntries.length})
         </Text>
@@ -275,10 +304,6 @@ export default function CustomerLedgerScreen() {
                   <Text style={styles.entryDate}>{entry.date || '—'}</Text>
                 </View>
 
-                {entry.cereal_type ? (
-                  <Text style={styles.entryItem}>Item: {entry.cereal_type}</Text>
-                ) : null}
-
                 {entry.notes ? (
                   <Text style={styles.entryNotes}>{entry.notes}</Text>
                 ) : null}
@@ -298,18 +323,12 @@ export default function CustomerLedgerScreen() {
         )}
       </ScrollView>
 
-      {/* Floating Action Button */}
-      <TouchableOpacity
-        style={styles.fab}
-        onPress={() => setModalVisible(true)}
-        accessibilityLabel="Record ledger entry"
-      >
-        <Ionicons name="add" size={28} color="#fff" />
-      </TouchableOpacity>
-
-      <RecordEntryModal
+      <QuickRecordModal
         visible={modalVisible}
-        customer={customer}
+        initialCustomer={customer}
+        initialType={modalType}
+        warnOnCreditLimit={prefs.warnOnCreditLimit}
+        showItemField={prefs.showItemFieldInModal}
         onClose={() => setModalVisible(false)}
         onSuccess={() => fetchCustomerLedger(true)}
       />
@@ -335,7 +354,7 @@ const styles = StyleSheet.create({
   headerSub: { fontSize: 12, color: '#78909C' },
   headerActions: { flexDirection: 'row', gap: 4 },
   iconBtn: { padding: 8 },
-  content: { padding: 18, paddingBottom: 104 },
+  content: { padding: 18, paddingBottom: 40 },
   errorBanner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -353,7 +372,7 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     padding: 22,
     alignItems: 'center',
-    marginBottom: 16,
+    marginBottom: 14,
   },
   balanceCardWarning: { backgroundColor: '#8E0000' },
   balanceLabel: { color: '#C5CAE9', fontSize: 13 },
@@ -375,6 +394,14 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   warningText: { color: '#FFCDD2', fontSize: 12, fontWeight: '600' },
+  quickButtonsRow: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  quickBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  quickBtnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
   filterRow: { gap: 8, paddingBottom: 14 },
   filterPill: {
     paddingHorizontal: 14,
@@ -407,13 +434,7 @@ const styles = StyleSheet.create({
   badge: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 8 },
   badgeText: { fontSize: 12, fontWeight: '700' },
   entryDate: { fontSize: 12, color: '#78909C' },
-  entryItem: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#37474F',
-    marginTop: 8,
-  },
-  entryNotes: { fontSize: 13, color: '#455A64', marginTop: 4 },
+  entryNotes: { fontSize: 13, color: '#455A64', marginTop: 8 },
   entryBottom: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -431,16 +452,4 @@ const styles = StyleSheet.create({
     borderColor: '#ECEFF1',
   },
   emptyText: { color: '#78909C', fontSize: 14 },
-  fab: {
-    position: 'absolute',
-    right: 20,
-    bottom: 24,
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    backgroundColor: '#1A237E',
-    justifyContent: 'center',
-    alignItems: 'center',
-    elevation: 5,
-  },
 });

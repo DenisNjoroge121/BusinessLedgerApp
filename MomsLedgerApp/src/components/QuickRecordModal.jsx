@@ -49,13 +49,16 @@ function formatDrfError(data) {
 export default function QuickRecordModal({
   visible,
   customers = [],
+  categories = [],
   initialCustomer = null,
+  defaultCategoryId = null,
   initialType = 'DEBT',
   warnOnCreditLimit = true,
   showItemField = true,
   onClose,
   onSuccess,
 }) {
+  const [localCustomers, setLocalCustomers] = useState(customers);
   const [selectedCustomerId, setSelectedCustomerId] = useState(null);
   const [customerSearch, setCustomerSearch] = useState('');
   const [entryType, setEntryType] = useState(initialType);
@@ -64,6 +67,18 @@ export default function QuickRecordModal({
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  // Inline new customer mode
+  const [creatingCustomer, setCreatingCustomer] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newPhone, setNewPhone] = useState('');
+  const [newLimit, setNewLimit] = useState('0.00');
+  const [newCategoryId, setNewCategoryId] = useState(null);
+  const [savingCustomer, setSavingCustomer] = useState(false);
+
+  useEffect(() => {
+    setLocalCustomers(customers);
+  }, [customers]);
 
   useEffect(() => {
     if (visible) {
@@ -74,28 +89,35 @@ export default function QuickRecordModal({
       setItemName('');
       setNotes('');
       setError('');
+      setCreatingCustomer(false);
+      setNewName('');
+      setNewPhone('');
+      setNewLimit('0.00');
+      setNewCategoryId(
+        initialCustomer?.category ?? defaultCategoryId ?? categories[0]?.id ?? null
+      );
     }
-  }, [visible, initialCustomer, initialType, customers]);
+  }, [visible, initialCustomer, initialType, customers, categories, defaultCategoryId]);
 
   const activeCustomer = useMemo(
     () =>
       initialCustomer ??
-      customers.find((c) => c.id === selectedCustomerId) ??
+      localCustomers.find((c) => c.id === selectedCustomerId) ??
       null,
-    [initialCustomer, customers, selectedCustomerId]
+    [initialCustomer, localCustomers, selectedCustomerId]
   );
 
   const filteredCustomers = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
-    if (!q) return customers.slice(0, 8);
-    return customers
-      .filter(
-        (c) =>
-          c.name?.toLowerCase().includes(q) ||
-          c.phone?.toLowerCase().includes(q)
-      )
-      .slice(0, 8);
-  }, [customers, customerSearch]);
+    const list = !q
+      ? localCustomers
+      : localCustomers.filter(
+          (c) =>
+            c.name?.toLowerCase().includes(q) ||
+            c.phone?.toLowerCase().includes(q)
+        );
+    return list.slice(0, 8);
+  }, [localCustomers, customerSearch]);
 
   const parsedAmount = useMemo(() => {
     const raw = amount.trim();
@@ -118,7 +140,12 @@ export default function QuickRecordModal({
   }, [activeCustomer, parsedAmount, entryType]);
 
   const exceedsLimit = useMemo(() => {
-    if (!warnOnCreditLimit || entryType !== 'DEBT' || !activeCustomer || !projectedBalance) {
+    if (
+      !warnOnCreditLimit ||
+      entryType !== 'DEBT' ||
+      !activeCustomer ||
+      !projectedBalance
+    ) {
       return false;
     }
     const limit = activeCustomer.credit_limit ?? '0.00';
@@ -128,9 +155,56 @@ export default function QuickRecordModal({
     );
   }, [warnOnCreditLimit, entryType, activeCustomer, projectedBalance]);
 
+  const handleCreateCustomerInline = async () => {
+    if (!newName.trim()) {
+      setError('Customer name is required.');
+      return;
+    }
+    const catId = newCategoryId ?? categories[0]?.id;
+    if (!catId) {
+      setError('Create a business category in Settings first.');
+      return;
+    }
+
+    let limitStr = '0.00';
+    try {
+      const b = new Big((newLimit || '0').trim());
+      if (b.lt(0)) {
+        setError('Credit limit cannot be negative.');
+        return;
+      }
+      limitStr = b.toFixed(2);
+    } catch {
+      setError('Enter a valid credit limit.');
+      return;
+    }
+
+    setSavingCustomer(true);
+    setError('');
+    try {
+      const res = await apiClient.post('/customers/', {
+        name: newName.trim(),
+        phone: newPhone.trim(),
+        category: catId,
+        credit_limit: limitStr,
+      });
+      const created = res.data;
+      setLocalCustomers((prev) => [created, ...prev]);
+      setSelectedCustomerId(created.id);
+      setCreatingCustomer(false);
+      setNewName('');
+      setNewPhone('');
+      setNewLimit('0.00');
+    } catch (err) {
+      setError(formatDrfError(err.response?.data));
+    } finally {
+      setSavingCustomer(false);
+    }
+  };
+
   const submitEntry = async () => {
     if (!activeCustomer?.id) {
-      setError('Pick a customer first.');
+      setError('Pick or create a customer first.');
       return;
     }
     if (!parsedAmount) {
@@ -141,18 +215,21 @@ export default function QuickRecordModal({
     setSubmitting(true);
     setError('');
     try {
-      const payload = {
+      const trimmedNotes = notes.trim();
+      const mergedNotes =
+        entryType === 'DEBT' && itemName.trim()
+          ? trimmedNotes
+            ? `Item: ${itemName.trim()} — ${trimmedNotes}`
+            : `Item: ${itemName.trim()}`
+          : trimmedNotes;
+
+      await apiClient.post('/ledger/', {
         customer: activeCustomer.id,
         entry_type: entryType,
         amount: parsedAmount.toFixed(2),
         date: getTodayIsoDate(),
-        notes: notes.trim(),
-      };
-      if (entryType === 'DEBT' && itemName.trim()) {
-        const itemPrefix = `Item: ${itemName.trim()}`;
-        payload.notes = payload.notes ? `${itemPrefix} — ${payload.notes}` : itemPrefix;
-      }
-      await apiClient.post('/ledger/', payload);
+        notes: mergedNotes,
+      });
       await onSuccess?.();
       onClose();
     } catch (err) {
@@ -206,7 +283,6 @@ export default function QuickRecordModal({
             </TouchableOpacity>
           </View>
 
-          {/* Type pills */}
           <View style={styles.row}>
             {ENTRY_TYPES.map((t) => {
               const active = entryType === t.key;
@@ -235,39 +311,112 @@ export default function QuickRecordModal({
             })}
           </View>
 
-          {/* Customer picker when not locked to one customer */}
           {!initialCustomer ? (
             <View style={styles.block}>
-              <Text style={styles.label}>Customer</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Search customer name or phone..."
-                value={customerSearch}
-                onChangeText={setCustomerSearch}
-              />
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                <View style={styles.chips}>
-                  {filteredCustomers.map((c) => {
-                    const selected = c.id === activeCustomer?.id;
-                    return (
-                      <TouchableOpacity
-                        key={c.id}
-                        style={[styles.chip, selected && styles.chipActive]}
-                        onPress={() => setSelectedCustomerId(c.id)}
-                      >
-                        <Text
-                          style={[
-                            styles.chipText,
-                            selected && styles.chipTextActive,
-                          ]}
-                        >
-                          {c.name}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
+              <View style={styles.labelRow}>
+                <Text style={styles.label}>Customer</Text>
+                <TouchableOpacity
+                  onPress={() => {
+                    setError('');
+                    setCreatingCustomer((prev) => !prev);
+                  }}
+                >
+                  <Text style={styles.linkAction}>
+                    {creatingCustomer ? 'Back to list' : '+ New Customer'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {creatingCustomer ? (
+                <View style={styles.inlineCustomerBox}>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Customer name"
+                    value={newName}
+                    onChangeText={setNewName}
+                  />
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Phone (optional)"
+                    keyboardType="phone-pad"
+                    value={newPhone}
+                    onChangeText={setNewPhone}
+                  />
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Credit limit (KES, e.g. 5000)"
+                    keyboardType="decimal-pad"
+                    value={newLimit}
+                    onChangeText={setNewLimit}
+                  />
+                  {categories.length > 0 ? (
+                    <View style={styles.chips}>
+                      {categories.map((cat) => {
+                        const selected = newCategoryId === cat.id;
+                        return (
+                          <TouchableOpacity
+                            key={cat.id}
+                            style={[styles.chip, selected && styles.chipActive]}
+                            onPress={() => setNewCategoryId(cat.id)}
+                          >
+                            <Text
+                              style={[
+                                styles.chipText,
+                                selected && styles.chipTextActive,
+                              ]}
+                            >
+                              {cat.name}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  ) : null}
+                  <TouchableOpacity
+                    style={[styles.inlineSaveBtn, savingCustomer && { opacity: 0.65 }]}
+                    onPress={handleCreateCustomerInline}
+                    disabled={savingCustomer}
+                  >
+                    {savingCustomer ? (
+                      <ActivityIndicator color="#fff" />
+                    ) : (
+                      <Text style={styles.inlineSaveText}>Save & Select Customer</Text>
+                    )}
+                  </TouchableOpacity>
                 </View>
-              </ScrollView>
+              ) : (
+                <>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Search customer name or phone..."
+                    value={customerSearch}
+                    onChangeText={setCustomerSearch}
+                  />
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    <View style={styles.chips}>
+                      {filteredCustomers.map((c) => {
+                        const selected = c.id === activeCustomer?.id;
+                        return (
+                          <TouchableOpacity
+                            key={c.id}
+                            style={[styles.chip, selected && styles.chipActive]}
+                            onPress={() => setSelectedCustomerId(c.id)}
+                          >
+                            <Text
+                              style={[
+                                styles.chipText,
+                                selected && styles.chipTextActive,
+                              ]}
+                            >
+                              {c.name}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </ScrollView>
+                </>
+              )}
             </View>
           ) : null}
 
@@ -277,7 +426,6 @@ export default function QuickRecordModal({
             </View>
           ) : null}
 
-          {/* Amount + quick chips */}
           <Text style={styles.label}>Amount (KES)</Text>
           <TextInput
             style={styles.amountInput}
@@ -285,7 +433,6 @@ export default function QuickRecordModal({
             keyboardType="decimal-pad"
             value={amount}
             onChangeText={setAmount}
-            autoFocus
           />
 
           <View style={styles.chips}>
@@ -303,9 +450,7 @@ export default function QuickRecordModal({
             MoneyMath.compare(activeCustomer.current_balance ?? '0', '0') > 0 ? (
               <TouchableOpacity
                 style={styles.chip}
-                onPress={() =>
-                  setAmount(String(activeCustomer.current_balance))
-                }
+                onPress={() => setAmount(String(activeCustomer.current_balance))}
               >
                 <Text style={styles.chipText}>Full Balance</Text>
               </TouchableOpacity>
@@ -319,7 +464,6 @@ export default function QuickRecordModal({
             </Text>
           ) : null}
 
-          {/* Optional commodity chips */}
           {showItemField && entryType === 'DEBT' ? (
             <View style={styles.block}>
               <Text style={styles.label}>Commodity (optional)</Text>
@@ -327,10 +471,7 @@ export default function QuickRecordModal({
                 {QUICK_ITEMS.map((item) => (
                   <TouchableOpacity
                     key={item}
-                    style={[
-                      styles.chip,
-                      itemName === item && styles.chipActive,
-                    ]}
+                    style={[styles.chip, itemName === item && styles.chipActive]}
                     onPress={() =>
                       setItemName((prev) => (prev === item ? '' : item))
                     }
@@ -406,7 +547,30 @@ const styles = StyleSheet.create({
   },
   typeText: { fontSize: 12, color: '#455A64', fontWeight: '600' },
   block: { marginBottom: 12 },
+  labelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
   label: { fontSize: 13, fontWeight: '600', color: '#37474F', marginBottom: 6 },
+  linkAction: { fontSize: 13, fontWeight: '700', color: '#1A237E' },
+  inlineCustomerBox: {
+    backgroundColor: '#F3F5FC',
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#C5CAE9',
+    marginBottom: 6,
+  },
+  inlineSaveBtn: {
+    backgroundColor: '#283593',
+    borderRadius: 10,
+    paddingVertical: 11,
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  inlineSaveText: { color: '#fff', fontWeight: '700', fontSize: 14 },
   input: {
     borderWidth: 1,
     borderColor: '#CFD8DC',
